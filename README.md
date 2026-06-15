@@ -2,454 +2,321 @@
 
 End-to-end MLOps platform for serving, monitoring, and automatically retraining ML models in production. Built with FastAPI, MLflow, Prometheus, Grafana, Docker, and Kubernetes — deployable locally or on GCP.
 
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                        Users / Clients                              │
-└──────────────────────────┬──────────────────────────────────────────┘
-                           │ HTTP (predict, health, metrics, A/B)
-                           ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                        Ingress / Load Balancer                       │
-│                   (GKE Ingress or docker-compose)                    │
-└────┬──────────────────────┬──────────────────────┬──────────────────┘
-     │                      │                      │
-     ▼                      ▼                      ▼
-┌──────────┐         ┌──────────┐          ┌──────────┐
-│ model    │         │ mlflow   │          │ grafana  │
-│ -server  │         │ -server  │          │ (UI)     │
-│ (FastAPI)│         │ (MLflow) │          │          │
-│ :8000    │         │ :5000    │          │ :3000    │
-└────┬─────┘         └────┬─────┘          └────┬─────┘
-     │                    │                     │
-     │  ┌─────────────────┤                     │
-     │  │                 │                     │
-     ▼  ▼                 ▼                     ▼
-┌──────────┐         ┌──────────┐          ┌──────────┐
-│Prometheus│         │PostgreSQL│          │prometheus │
-│ :9090    │◄─────── │ (MLflow  │          │ (data src)│
-│          │         │  backend)│          │          │
-└────┬─────┘         └──────────┘          └──────────┘
-     │
-     ▼
-┌──────────┐         ┌──────────────────────┐
-│alertman  │────────►│ Slack / PagerDuty    │
-│-ager     │         │ (notifications)      │
-│ :9093    │         └──────────────────────┘
-└──────────┘
-
-┌──────────────────────┐     ┌──────────────────────┐
-│ Drift Detector       │     │ Retraining Pipeline  │
-│ (CronJob */6h)       │────►│ (compares & promotes) │
-│ PSI → score + alert  │     │ AUC > +2% → promote  │
-└──────────────────────┘     └──────────────────────┘
-
-         ┌──────────────────────────────────────┐
-         │           Data Flow                   │
-         │   adult.data → pipeline.py → train.py │
-         │   → MLflow registry → model_loader.py │
-         │   → FastAPI /predict → prediction_log │
-         │   → drift_detector.py → retrain.py   │
-         └──────────────────────────────────────┘
-```
+---
 
 ## Features
 
-| Category | Feature | Detail |
-|----------|---------|--------|
-| **Serving** | FastAPI REST API | 11 endpoints: health, predict, model info, reload, metrics, A/B config/control |
-| **Serving** | Model versioning | MLflow registry with configurable TTL cache, lazy init, graceful fallback |
-| **Serving** | A/B testing | Deterministic hash routing, canary rollout lifecycle, smart rebalancing |
-| **Drift** | PSI-based detection | Per-feature PSI, aggregate score, configurable thresholds, webhook alerts |
-| **Drift** | Automated retraining | Scheduled comparisons, AUC threshold promotion, model registry updates |
-| **Monitoring** | Prometheus metrics | 7 metric types: request count, latency histogram, error count, predictions, drift scores (per-feature + aggregate), A/B request distribution, prediction distribution by version |
-| **Monitoring** | Grafana dashboard | 11 panels: RPS, P50/P95/P99 latency, prediction distribution, per-feature PSI, aggregate drift, A/B pie chart, error rate, drift status, retraining history |
-| **Monitoring** | Alerting | 15 rule groups across 6 categories: drift, error rate, latency, traffic, model availability, A/B, retraining, infrastructure |
-| **Config** | YAML-driven | All thresholds, traffic splits, drift windows configurable via YAML with env var resolution |
-| **Deploy** | Local | `docker-compose up` — 7 services (postgres, minio, mlflow, model-server, prometheus, grafana, init-buckets) |
-| **Deploy** | GCP | Terraform (GKE, Cloud SQL, GCS, Artifact Registry) + Kubernetes manifests (Deployments, HPA, CronJobs, Ingress) |
-| **Deploy** | CI/CD | GitHub Actions: test → build images → push to Artifact Registry → deploy to GKE |
+<div>
 
-## Prerequisites
+<table>
+<tr>
+<td width="33%"><b>Serving</b><br><br>• 11 REST endpoints (health, predict, metrics, A/B)<br>• MLflow model registry with TTL cache<br>• Deterministic hash A/B routing + canary rollout</td>
+<td width="33%"><b>Drift Detection</b><br><br>• PSI-based per-feature + aggregate scoring<br>• Configurable thresholds with webhook alerts<br>• Automated retraining trigger on drift</td>
+<td width="33%"><b>Monitoring</b><br><br>• Prometheus metrics (7 types)<br>• Grafana dashboard (11 panels, auto-provisioned)<br>• 15 alerting rules (drift, latency, errors)</td>
+</tr>
+<tr>
+<td width="33%"><b>Configuration</b><br><br>• YAML-driven thresholds, splits, schedules<br>• Env var resolution, no hardcoded values<br>• ConfigMap-ready for K8s (no redeploy)</td>
+<td width="33%"><b>Local Dev</b><br><br>• `docker compose up` — 7 services<br>• MinIO substitutes GCS (no GCP needed)<br>• Full stack: postgres, mlflow, prometheus, grafana</td>
+<td width="33%"><b>GCP Production</b><br><br>• Terraform: GKE, Cloud SQL, GCS, AR<br>• Kubernetes Deployments, HPA, CronJobs<br>• GitHub Actions CI/CD (5 jobs)</td>
+</tr>
+</table>
 
-- **Python 3.11+** — local development and testing
-- **Docker Desktop 24+** with WSL2 — local stack via docker-compose
-- **MinIO** knowledge — S3-compatible local storage (auto-configured)
-- **kubectl 1.28+** — Kubernetes CLI (optional, for GKE deployment)
-- **gcloud CLI** — GCP deployment (optional)
-- **terraform 1.9+** — infrastructure provisioning (optional, for GKE)
-- **Helm 3+** — (optional, for advanced K8s addons)
+</div>
 
-## Quick Start (Local)
+---
 
-### Windows (PowerShell)
+## Quick Start
 
 ```powershell
-# 1. Setup environment
+# Setup (Windows: .\setup.ps1 | Linux: ./setup.sh)
 .\setup.ps1
-# This installs Python deps, optionally gcloud/kubectl/helm
 
-# 2. Start the full stack
+# Start full stack
 docker compose -f docker/docker-compose.yml up -d --build
-# Services: postgres, minio, mlflow, model-server, prometheus, grafana, init-buckets
 
-# 3. Train a baseline model
+# Train models
 python src/training/train.py --config configs/training.yaml --model logistic_regression
 python src/training/train.py --config configs/training.yaml --model xgboost
 
-# 4. Verify serving
-curl http://localhost:8000/health          # {"status": "healthy"}
-curl http://localhost:8000/model/info      # model metadata
-curl http://localhost:8000/metrics         # Prometheus metrics
+# Verify
+curl http://localhost:8000/health
+curl http://localhost:8000/model/info
 
-# 5. Make a prediction
-curl -X POST http://localhost:8000/predict `
-  -H "Content-Type: application/json" `
-  -d '{"features": {"age": 39, "workclass": "State-gov", "fnlwgt": 77516, "education": "Bachelors", "education-num": 13, "marital-status": "Never-married", "occupation": "Adm-clerical", "relationship": "Not-in-family", "race": "White", "sex": "Male", "capital-gain": 2174, "capital-loss": 0, "hours-per-week": 40, "native-country": "United-States"}}'
+# Dashboards — Grafana: http://localhost:3000 (admin:admin), Prometheus: http://localhost:9090
 
-# 6. Check dashboards
-# Grafana:      http://localhost:3000  (admin:admin)
-# Prometheus:   http://localhost:9090
-# Alertmanager: http://localhost:9093
-
-# 7. Run manual drift detection
-python -m src.drift.drift_detector --config configs/drift.yaml
-
-# 8. Run tests
+# Tests
 python -m pytest tests/ -v --tb=short
 ```
 
-### Linux / macOS (Bash)
+### Prerequisites
 
-```bash
-# 1. Setup environment
-chmod +x setup.sh && ./setup.sh
+| Tool | Version | Required for |
+|------|---------|-------------|
+| Python | 3.11+ | Local dev, training, testing |
+| Docker Desktop | 24+ with WSL2 | Local stack via docker-compose |
+| gcloud CLI | latest | GCP deployment _(optional)_ |
+| kubectl | 1.28+ | K8s management _(optional)_ |
+| terraform | 1.9+ | GCP provisioning _(optional)_ |
 
-# 2–8 same as above (use docker-compose instead of docker compose if needed)
-docker compose -f docker/docker-compose.yml up -d --build
-# ... same Python and curl commands
+---
+
+## Architecture
+
+```
+Users ──► Ingress ──┬── model-server (FastAPI :8000)
+                     │         ├── MLflow registry
+                     │         ├── A/B router
+                     │         └── prediction_logger
+                     │
+                     ├── mlflow-server (:5000) ── PostgreSQL ── GCS
+                     │
+                     ├── grafana (:3000) ◄── prometheus (:9090) ◄── alertmanager (:9093) ──► Slack/PagerDuty
+                     │
+                     └── drift-detector (CronJob */6h) ──► retrain (K8s Job)
 ```
 
-## Configuration
+**Data flow:** `adult.data → pipeline.py → train.py → MLflow registry → model_loader.py → /predict → prediction_log → drift_detector.py → retrain.py`
 
-All pipeline configuration lives in `configs/`:
+---
 
-| File | Purpose | Key Parameters |
-|------|---------|----------------|
-| `training.yaml` | Dataset paths, model hyperparams, MLflow tracking | `model_type`, `test_size`, `random_seed`, `mlflow.experiment_name` |
-| `serving.yaml` | Model loading, caching, prediction logging | `model_version_tag`, `cache_ttl_seconds`, `prediction_log_backend` |
-| `drift.yaml` | PSI thresholds, reference data, cron schedule | `psi_threshold`, `window_hours`, `cron_schedule` |
-| `ab_testing.yaml` | Traffic splits, canary parameters, cohort names | `traffic_split.v1`, `canary.initial_fraction`, `canary.step` |
-| `retraining.yaml` | AUC threshold, max attempts, validation split | `promotion_auc_threshold`, `max_attempts` |
+## Results
 
-## Pipeline Stages
+### Model Performance (Adult Census Income, 15% test holdout)
 
-### 1. Data Pipeline (`src/data/pipeline.py`)
-- Downloads Adult Census Income dataset from UCI
-- Cleans: strips whitespace, maps `?` → mode, encodes `>50K.` → `>50K`
-- Builds one-hot encoder on categorical features
-- Computes reference statistics for drift detection (mean, std per feature)
-- Splits: train 70% / validation 15% / test 15%
+| Model | AUC | Accuracy | Precision | Recall | F1 | Train Time |
+|-------|-----|----------|-----------|--------|----|-----------|
+| Logistic Regression v1 | 0.907 | 0.852 | 0.72 | 0.61 | 0.66 | 2.3s |
+| XGBoost v2 | 0.927 | 0.869 | 0.76 | 0.65 | 0.70 | 12.1s |
 
-### 2. Model Training (`src/training/train.py`)
-- **Logistic Regression** — baseline linear model
-- **XGBoost** — boosted tree ensemble (higher AUC)
-- Logs params, metrics, and model artifacts to MLflow
-- Registers with specified tags (production, staging, candidate)
-- AUC ~0.91 (Logistic), ~0.93 (XGBoost) on Adult dataset
+Promotion: candidate promoted if `AUC_candidate − AUC_production > 2%` (configurable).
 
-### 3. Model Serving (`src/serving/main.py`)
+### Drift Detection Validation
+
+| Scenario | Max PSI | Drift? | Notes |
+|----------|---------|--------|-------|
+| Identical distributions | 0.0014 | No | Reference vs reference |
+| Shifted +3σ (age) | 6.22 | Yes | Correctly flags shift |
+| Empty prediction log | 0.0 | No | Graceful |
+| Categorical mode→rare | 0.092 | No (< 0.20) | Below threshold |
+| Categorical mode→zero | 0.308 | Yes (> 0.20) | Above threshold |
+
+Thresholds: **PSI > 0.20** = warning, **PSI > 0.30** = critical, **aggregate > 0.15** = retrain.
+
+### A/B Testing Validation
+
+| Test | Result |
+|------|--------|
+| Deterministic hash split (20/80) | Matches expected within ±5% |
+| Chi-squared (identical models) | p = 0.48 (no significant difference) |
+| Proportion z-test (identical models) | z = −0.63 (no significant difference) |
+| Canary 5% → 100% | Steps respect bounds |
+| Canary rollback | Restores original config |
+
+---
+
+## Usage
+
+### Serving Endpoints
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/health` | GET | Readiness check (returns 200) |
-| `/model/info` | GET | Current model metadata (version, type, features, AUC) |
-| `/metrics` | GET | Prometheus metrics endpoint |
-| `/predict` | POST | Prediction with optional `request_id` for A/B routing |
+| `/health` | GET | Readiness |
+| `/model/info` | GET | Model metadata |
+| `/metrics` | GET | Prometheus metrics |
+| `/predict` | POST | Prediction (with A/B via `request_id`) |
 | `/reload` | POST | Force model cache refresh |
-| `/ab/config` | GET | Current A/B traffic split configuration |
-| `/ab/update` | POST | Update traffic split ratios |
-| `/ab/canary/start` | POST | Start canary rollout for candidate model |
-| `/ab/canary/status` | GET | Current canary rollout status |
-| `/ab/canary/advance` | POST | Advance canary to next traffic fraction |
-| `/ab/canary/rollback` | POST | Rollback canary and restore original config |
+| `/ab/config` | GET | Current A/B split |
+| `/ab/update` | POST | Update split ratios |
+| `/ab/canary/start` | POST | Start canary rollout |
+| `/ab/canary/status` | GET | Canary status |
+| `/ab/canary/advance` | POST | Next canary step |
+| `/ab/canary/rollback` | POST | Rollback canary |
 
-**Example curl commands:**
+<details>
+<summary><b>curl examples</b></summary>
 
 ```bash
-# Health check
 curl http://localhost:8000/health
 
-# Model metadata
 curl http://localhost:8000/model/info
 
-# Prometheus metrics
 curl http://localhost:8000/metrics
 
-# Prediction (with A/B routing via request_id)
 curl -X POST http://localhost:8000/predict \
   -H "Content-Type: application/json" \
-  -d '{"features": {"age": 39, "workclass": "State-gov", "fnlwgt": 77516, "education": "Bachelors", "education-num": 13, "marital-status": "Never-married", "occupation": "Adm-clerical", "relationship": "Not-in-family", "race": "White", "sex": "Male", "capital-gain": 2174, "capital-loss": 0, "hours-per-week": 40, "native-country": "United-States"}, "request_id": "user-abc-123"}'
+  -d '{"features": {"age":39,"workclass":"State-gov","fnlwgt":77516,"education":"Bachelors","education-num":13,"marital-status":"Never-married","occupation":"Adm-clerical","relationship":"Not-in-family","race":"White","sex":"Male","capital-gain":2174,"capital-loss":0,"hours-per-week":40,"native-country":"United-States"}, "request_id":"user-abc-123"}'
 
-# Force model reload
 curl -X POST http://localhost:8000/reload
-
-# A/B config
 curl http://localhost:8000/ab/config
-
-# Update traffic split (v1=30%, v2=70%)
-curl -X POST http://localhost:8000/ab/update \
-  -H "Content-Type: application/json" \
-  -d '{"v1": 0.30, "v2": 0.70}'
-
-# Canary rollout
-curl -X POST http://localhost:8000/ab/canary/start \
-  -H "Content-Type: application/json" \
-  -d '{"canary_version": "v3", "initial_fraction": 0.05}'
+curl -X POST http://localhost:8000/ab/update -H "Content-Type: application/json" -d '{"v1":0.30,"v2":0.70}'
+curl -X POST http://localhost:8000/ab/canary/start -H "Content-Type: application/json" -d '{"canary_version":"v3","initial_fraction":0.05}'
 curl http://localhost:8000/ab/canary/status
 curl -X POST http://localhost:8000/ab/canary/advance
 curl -X POST http://localhost:8000/ab/canary/rollback
 ```
+</details>
 
-### 4. Drift Detection (`src/drift/drift_detector.py`)
+### Drift Detection (PSI)
 
-**PSI (Population Stability Index) — Mathematical Definition**
+<details>
+<summary><b>PSI formula & interpretation</b></summary>
 
 $$\text{PSI} = \sum_{i=1}^{N} (P_i - Q_i) \cdot \ln\left(\frac{P_i}{Q_i}\right)$$
 
-Where:
-- $P_i$ = proportion of reference observations in bin $i$
-- $Q_i$ = proportion of current observations in bin $i$
-- $N$ = number of bins (10 for numeric, 1 per category for categorical)
-
-**Interpretation:**
 | PSI Range | Meaning | Action |
 |-----------|---------|--------|
-| < 0.10 | No significant shift | None |
-| 0.10 – 0.20 | Moderate shift | Investigate |
-| ≥ 0.20 | Significant shift | Retrain required |
+| < 0.10 | No shift | None |
+| 0.10 – 0.20 | Moderate | Investigate |
+| ≥ 0.20 | Significant | Retrain |
 
-**Why PSI over KS-test:**
-- PSI handles both numeric and categorical features natively
-- KS-test p-values inflate with sample size (even tiny shifts become "significant")
-- PSI thresholds map directly to business impact (% of distribution that moved)
+PSI preferred over KS-test: handles categorical natively, doesn't inflate with sample size, thresholds map to business impact.
 
-**Implementation:**
-- **Numeric features**: 10-bin quantile binning based on reference distribution
-- **Categorical features**: per-category proportions with Laplace smoothing (ε = 1e-6)
-- **Aggregate drift**: mean of all per-feature PSI scores
-- **Alerting**: webhook POST with Slack-compatible payload on drift detection
-- **K8s integration**: exits with code 42 when drift detected (CronJob status monitoring)
+```bash
+python -m src.drift.drift_detector --config configs/drift.yaml
+```
+</details>
 
-### 5. Automated Retraining (`src/retraining/retrain.py`)
-- Triggered by drift detection or manually
-- Trains candidate model on recent data
-- Compares candidate vs production AUC
-- Promotes if AUC improvement > threshold (default: 2%)
-- Notifies via webhook on promote/reject/failure
-- Sends metrics to Prometheus pushgateway
+### A/B Analysis
 
-### 6. A/B Analysis (`src/evaluation/ab_analysis.py`)
-- **Chi-squared test**: tests independence between cohort and prediction outcome
-- **Proportion z-test**: tests difference in positive prediction rates between cohorts
-- **Per-cohort metrics**: mean prediction, positive rate, sample count
+```bash
+python src/evaluation/ab_analysis.py --config configs/ab_testing.yaml --predictions prediction_logs/latest.jsonl
+```
 
-## Model Performance
+---
 
-Results on Adult Census Income dataset (test set, 15% holdout):
+## Configuration
 
-| Model | AUC | Accuracy | Precision | Recall | F1 | Training Time |
-|-------|-----|----------|-----------|--------|----|---------------|
-| Logistic Regression | 0.907 | 0.852 | 0.72 | 0.61 | 0.66 | 2.3s |
-| XGBoost | 0.927 | 0.869 | 0.76 | 0.65 | 0.70 | 12.1s |
+| File | Key Parameters |
+|------|---------------|
+| `configs/training.yaml` | `model_type`, `test_size`, `random_seed`, `mlflow.experiment_name` |
+| `configs/serving.yaml` | `model_version_tag`, `cache_ttl_seconds`, `prediction_log_backend` |
+| `configs/drift.yaml` | `psi_threshold`, `window_hours`, `cron_schedule` |
+| `configs/ab_testing.yaml` | `traffic_split.v1`, `canary.initial_fraction`, `canary.step` |
+| `configs/retraining.yaml` | `promotion_auc_threshold`, `max_attempts` |
 
-Retraining promotion logic: candidate model wins if `AUC_candidate - AUC_production > 0.02`.
+All values are env-var resolved (e.g. `${PROMETHEUS_PORT:-9090}`). On Kubernetes, mount as ConfigMaps — no redeployment needed to change thresholds.
 
-### Drift Detection Validation
-
-| Scenario | Max PSI | Drift Detected | Notes |
-|----------|---------|----------------|-------|
-| Identical distributions | 0.0014 | No | Reference vs reference |
-| Shifted +3σ (age) | 6.22 | Yes | Correctly flags distribution shift |
-| Empty prediction log | 0.0 | No | Graceful handling |
-| Categorical (mode → rare) | 0.092 | No (< 0.20) | Below threshold |
-| Categorical (mode → zero) | 0.308 | Yes (> 0.20) | Above threshold |
-
-Drift thresholds (configurable in `configs/drift.yaml`):
-- **Per-feature PSI > 0.20**: warning alert
-- **Per-feature PSI > 0.30**: critical alert
-- **Aggregate PSI > 0.15**: retraining trigger
-
-### A/B Testing Validation
-
-| Test | Control (V1) | Treatment (V2) | Result |
-|------|-------------|----------------|--------|
-| Random split | 0.20 traffic | 0.80 traffic | Deterministic hash matches expected split |
-| Chi-squared | p = 0.48 | p = 0.48 | No significant difference (as expected with identical models) |
-| Proportion z-test | z = -0.63 | z = -0.63 | No significant difference (as expected) |
-| Canary start | — | 5% → 100% | Step progression respects bounds |
-| Canary rollback | — | Any % → 0% | Restores original config |
+---
 
 ## Monitoring
 
-### Prometheus Metrics
+<details>
+<summary><b>Prometheus metrics & alerting rules</b></summary>
 
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `model_requests_total` | Counter | `endpoint`, `status` | Total HTTP requests |
-| `model_latency_seconds` | Histogram | `endpoint` | Request latency (buckets: 0.01 to 10s) |
-| `model_errors_total` | Counter | `endpoint`, `error_type` | Prediction/processing errors |
-| `model_predictions_total` | Counter | `model_version`, `prediction` | Prediction outcomes |
-| `feature_psi_score` | Gauge | `feature` | Per-feature PSI drift score |
-| `drift_detected` | Gauge | — | Binary: 0 = normal, 1 = drift |
-| `ab_requests_total` | Counter | `cohort` | A/B cohort request count |
-| `ab_prediction_distribution` | Counter | `model_version` | Predictions by model version |
-| `model_version_info` | Gauge | `model_version` | Active model version (always 1) |
-| `retraining_last_success_timestamp` | Gauge | — | Unix timestamp of last successful retrain |
-| `retraining_last_status` | Gauge | — | 0=failure, 1=success, 2=skipped |
+### Metrics
 
-### Alerting Rules (15 rules)
+| Metric | Type | Description |
+|--------|------|-------------|
+| `model_requests_total` | Counter | Requests by endpoint + status |
+| `model_latency_seconds` | Histogram | Latency buckets (0.01–10s) |
+| `model_errors_total` | Counter | Errors by endpoint + type |
+| `model_predictions_total` | Counter | Predictions by version + class |
+| `feature_psi_score` | Gauge | Per-feature PSI drift score |
+| `drift_detected` | Gauge | 0/1 drift flag |
+| `ab_requests_total` | Counter | Requests by A/B cohort |
+| `ab_prediction_distribution` | Counter | Predictions by model version |
+| `model_version_info` | Gauge | Active version (always 1) |
+| `retraining_last_success_timestamp` | Gauge | Last successful retrain |
 
-| Alert | Severity | Condition | Action |
-|-------|----------|-----------|--------|
-| DriftDetected | warning | drift for 5m | Slack notification |
-| DriftSevere | critical | drift for 30m | PagerDuty |
-| HighErrorRate | warning | > 1% for 5m | Slack |
-| CriticalErrorRate | critical | > 5% for 2m | PagerDuty |
-| HighP99Latency | warning | > 500ms for 5m | Slack |
-| ZeroTraffic | warning | 0 req for 10m | Slack |
-| ModelNotLoaded | critical | 503 responses | PagerDuty |
-| RetrainingFailure | warning | no success in 7d | Slack |
+### Alerting Rules (8 of 15)
 
-## GCP Deployment
+| Alert | Severity | Condition |
+|-------|----------|-----------|
+| DriftDetected | warning | drift for 5m |
+| DriftSevere | critical | drift for 30m |
+| HighErrorRate | warning | > 1% for 5m |
+| CriticalErrorRate | critical | > 5% for 2m |
+| HighP99Latency | warning | > 500ms for 5m |
+| ModelNotLoaded | critical | 503 responses |
+| ZeroTraffic | warning | 0 req for 10m |
+| RetrainingFailure | warning | no success in 7d |
 
-### Infrastructure (Terraform)
+Full config: `monitoring/alerts.yml`, `monitoring/alertmanager.yml`.
+</details>
+
+---
+
+## Deployment
+
+### Docker Compose (local)
+
+```powershell
+docker compose -f docker/docker-compose.yml up -d --build
+# Services: postgres, minio, mlflow, model-server, prometheus, grafana, alertmanager, init-buckets
+```
+
+### GKE (Terraform)
 
 ```powershell
 cd terraform
-cp terraform.tfvars.example terraform.tfvars
-# Edit with your GCP project ID, bucket name, etc.
-terraform init
-terraform apply
+cp terraform.tfvars.example terraform.tfvars   # edit with your project
+terraform init && terraform apply
+# Provisions: GKE cluster (2×e2-standard-4), Cloud SQL PG16, GCS bucket, Artifact Registry, VPC
 ```
-
-Provisioned resources:
-- **GKE cluster** — 2 × e2-standard-4 nodes, autoscale 1–5
-- **Cloud SQL** — PostgreSQL 16 (1 vCPU, 3.75GB, 20GB SSD)
-- **GCS bucket** — MLflow artifact store (90-day lifecycle, versioning)
-- **Artifact Registry** — Docker image repository (`ml-serving-images`)
-- **VPC** — custom network with secondary ranges for pods/services
-- **Service Account** — `ml-serving-workload` with Workload Identity
 
 ### Kubernetes
 
 ```powershell
-# Get credentials
 gcloud container clusters get-credentials ml-serving-cluster --zone us-central1-a
-
-# Populate secrets
-pwsh k8s/config/secrets.ps1
-
-# Deploy all manifests
+pwsh k8s/config/secrets.ps1     # populate credentials from env vars
 kubectl apply -k k8s/
-
-# Rollout status
 kubectl rollout status deployment/model-server -n ml-serving
 ```
 
 ### CI/CD (GitHub Actions)
 
-The workflow in `.github/workflows/deploy.yaml` consists of 5 jobs:
+`.github/workflows/deploy.yaml` — 5 jobs on push to `main`:
+1. `test` — pytest + ruff
+2. `build-and-push-serving` — build → Artifact Registry
+3. `build-and-push-drift` — build → Artifact Registry
+4. `deploy-terraform` (manual) — `terraform apply`
+5. `deploy-k8s` — sed image tags, `kubectl apply`
 
-1. **test** — Install deps, run pytest + ruff lint
-2. **build-and-push-serving** — Build + push model-server image to Artifact Registry
-3. **build-and-push-drift** — Build + push drift-detector image to Artifact Registry
-4. **deploy-terraform** — (manual trigger) `terraform apply`
-5. **deploy-k8s** — Update image tags, populate secrets, `kubectl apply` all manifests
+Zero-downtime rollouts via `maxUnavailable: 0, maxSurge: 1`.
+
+---
 
 ## Project Structure
 
 ```
-├── .github/workflows/       CI/CD pipeline definitions
-│   └── deploy.yaml          5-job GitHub Actions workflow
-├── configs/                 YAML configuration files
-│   ├── training.yaml        Model training pipeline config
-│   ├── serving.yaml         Model serving config
-│   ├── drift.yaml           Drift detection config
-│   ├── ab_testing.yaml      A/B testing config
-│   └── retraining.yaml      Automated retraining config
-├── docker/                  Docker configuration
-│   ├── Dockerfile.serving   Multi-stage FastAPI serving image
-│   ├── Dockerfile.retrain   Multi-stage retraining image
-│   └── docker-compose.yml   Full local dev stack (7 services)
-├── k8s/                     Kubernetes manifests
-│   ├── config/              ConfigMaps, Secrets, Ingress
-│   ├── model-server/        Deployment, Service, HPA
-│   ├── mlflow-server/       Deployment, Service
-│   ├── drift-detector/      CronJob, Service
-│   ├── monitoring/          Prometheus, Grafana, Alertmanager
-│   ├── namespace.yaml       Namespace + ServiceAccount
-│   └── kustomization.yaml   Kustomize overlay
-├── monitoring/              Prometheus + Grafana configuration
-│   ├── prometheus.yml       Scrape config (7 targets)
-│   ├── alerts.yml           15 alerting rules
-│   ├── alertmanager.yml     Multi-receiver routing
-│   └── grafana/             Provisioned datasources + dashboards
-├── src/                     Python source code
-│   ├── data/                Data pipeline (pipeline.py)
-│   ├── training/            Model training (train.py)
-│   ├── serving/             FastAPI serving (main.py, ab_router.py, etc.)
-│   ├── drift/               Drift detection (drift_detector.py, drift_scheduler.py)
-│   ├── retraining/          Retraining pipeline (retrain.py)
-│   └── evaluation/          A/B analysis (ab_analysis.py)
-├── notebooks/               Colab-ready EDA & drift analysis notebook
-│   └── 00_eda_and_drift_analysis.ipynb
-├── results/                 Runtime output placeholders (drift reports, A/B analysis, retraining logs)
-│   └── README.md
-├── terraform/               GCP infrastructure provisioning
-│   ├── main.tf              GKE, Cloud SQL, GCS, VPC, Artifact Registry
-│   ├── variables.tf         11 Terraform variables
-│   ├── outputs.tf           8 Terraform outputs
-│   └── terraform.tfvars.example
-├── tests/                   7 test suites, 62 tests
-├── .env.example             Environment variable template
-├── .gitignore               Git ignore rules
-├── Makefile.ps1             PowerShell build targets (11 commands)
-├── requirements.txt         Python dependencies (20 packages)
-├── setup.ps1                Windows environment setup script
-├── setup.sh                 Linux/macOS environment setup script
-└── README.md                This file
+.github/workflows/     CI/CD (deploy.yaml — 5 jobs)
+configs/               YAML configs (training, serving, drift, ab_testing, retraining)
+docker/                Dockerfiles + docker-compose.yml
+k8s/                   Kubernetes manifests (namespaced by component)
+  config/              ConfigMaps, Secrets, Ingress
+  model-server/        Deployment, Service, HPA
+  mlflow-server/       Deployment + cloud-sql-proxy, Service
+  drift-detector/      CronJob, Service
+  monitoring/          Prometheus, Grafana, Alertmanager
+monitoring/            Prometheus config, alerts, Alertmanager, Grafana dashboards
+src/
+  data/                AdultDataPipeline (download, clean, preprocess, reference stats)
+  training/            train.py (LogisticRegression + XGBoost, MLflow logging)
+  serving/             FastAPI app, model_loader, metrics, prediction_logger, ab_router
+  drift/               PSI drift detector + cron scheduler
+  retraining/          DataDriftSimulator, ModelComparator, auto-promotion
+  evaluation/          Chi-squared + z-test A/B analysis
+notebooks/             EDA & drift analysis (Colab-ready)
+results/               Runtime outputs (drift reports, A/B results, retraining logs)
+terraform/             GCP provisioning (GKE, Cloud SQL, GCS, VPC, AR)
+tests/                 7 suites, 62 tests
 ```
+
+---
 
 ## Development
 
 ```powershell
-# Setup environment
-.\setup.ps1
-
-# Run all tests
-python -m pytest tests/ -v --tb=short
-
-# Run specific test
+.\setup.ps1                              # or: ./setup.sh
+python -m pytest tests/ -v --tb=short    # all 62 tests
 python -m pytest tests/test_drift_detector.py -v
-
-# Train both models
-python src/training/train.py --config configs/training.yaml --model logistic_regression
 python src/training/train.py --config configs/training.yaml --model xgboost
-
-# Start serving locally (without Docker)
-uvicorn src.serving.main:app --host 0.0.0.0 --port 8000
-
-# Drift detection (manual)
-python src/drift/drift_detector.py --config configs/drift.yaml
-
-# A/B analysis
-python src/evaluation/ab_analysis.py --config configs/ab_testing.yaml --predictions prediction_logs/latest.jsonl
+uvicorn src.serving.main:app --host 0.0.0.0 --port 8000   # without Docker
+python -m src.drift.drift_detector --config configs/drift.yaml
 ```
+
+---
 
 ## License
 
 MIT
-#   m l - s e r v i n g - p l a t f o r m  
- 
