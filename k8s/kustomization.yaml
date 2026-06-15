@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml-serving
+
+resources:
+  - namespace.yaml
+  - model-server/deployment.yaml
+  - model-server/service.yaml
+  - model-server/hpa.yaml
+  - mlflow-server/deployment.yaml
+  - mlflow-server/service.yaml
+  - drift-detector/cronjob.yaml
+  - monitoring/prometheus-deployment.yaml
+  - monitoring/prometheus-service.yaml
+  - monitoring/alertmanager-deployment.yaml
+  - monitoring/alertmanager-service.yaml
+  - monitoring/grafana-deployment.yaml
+  - monitoring/grafana-service.yaml
+  - config/grafana-configmaps.yaml
+  - config/ingress.yaml
+
+secretGenerator:
+  - name: gcp-credentials
+    envs:
+      - secrets.env
+  - name: alertmanager-secrets
+    envs:
+      - alertmanager-secrets.env
+
+configMapGenerator:
+  - name: serving-config
+    files:
+      - configs/serving.yaml
+      - configs/ab_testing.yaml
+  - name: drift-config
+    files:
+      - configs/drift.yaml
+      - configs/retraining.yaml
+  - name: monitoring-config
+    files:
+      - monitoring/prometheus.yml
+      - monitoring/alerts.yml
+      - monitoring/alertmanager.yml
+
+generatorOptions:
+  disableNameSuffixHash: true

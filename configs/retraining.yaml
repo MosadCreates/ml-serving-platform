@@ -1,0 +1,72 @@
+# =============================================================================
+# Automated Retraining Configuration
+# =============================================================================
+
+general:
+  random_seed: 42
+  log_level: ${LOG_LEVEL:-INFO}
+  max_attempts: ${RETRAIN_MAX_ATTEMPTS:-3}
+  attempt_delay_seconds: 60
+
+triggers:
+  - type: drift_detected               # triggered by drift detector signal
+    drift_threshold: ${DRIFT_PSI_THRESHOLD:-0.20}
+  - type: scheduled                    # periodic retraining
+    cron_schedule: "0 0 * * 0"         # weekly on Sunday midnight
+  - type: manual                       # CLI / API triggered
+
+validation:
+  metric: auc                          # auc | f1 | accuracy
+  promotion_threshold: ${RETRAIN_PROMOTION_AUC_THRESHOLD:-0.02}
+  min_improvement: 0.02                # new model must beat current by 2%
+  validation_split: ${RETRAIN_VALIDATION_SPLIT:-0.2}
+
+  comparison_methods:
+    - type: threshold                  # simple threshold comparison
+      metric: auc
+    - type: statistical_test           # mcnemar or paired bootstrap
+      test: mcnemar
+      significance_level: 0.05
+
+promotion:
+  strategy: automatic_if_improved      # automatic_if_improved | manual_review | always_promote
+  auto_promote_on_improvement: true
+  promote_to_stage: production
+  previous_stage_staging: staging      # demote previous prod to staging
+  notify_on_failure: true
+
+pipeline:
+  data_source: prediction_logs         # prediction_logs | fresh_data | simulated_drift
+  fresh_data_generator:
+    enabled: true
+    shift_severity: 0.3                # 0.0 = no shift, 1.0 = complete distribution change
+    shift_features:
+      - age
+      - education-num
+      - hours-per-week
+  training_config: configs/training.yaml
+
+output:
+  report_dir: reports/retraining/
+  report_format: json
+  save_to_gcs: ${USE_GCP:-false}
+  gcs_report_prefix: retraining_reports/
+
+alerting:
+  enabled: true
+  webhook_url: ${RETRAIN_ALERT_WEBHOOK_URL:-}
+  webhook_payload_template:
+    text: |
+      🔄 Retraining Complete
+      - Old Model: {old_model_version} (AUC: {old_auc:.4f})
+      - New Model: {new_model_version} (AUC: {new_auc:.4f})
+      - Improvement: {improvement:.2%}
+      - Promoted: {promoted}
+      - Drift Trigger: {drift_scores}
+      - Timestamp: {timestamp}
+
+kubernetes:
+  job_name: retraining-job
+  backoff_limit: 2
+  ttl_seconds_after_finished: 86400    # clean up job after 24h
+  image: ${RETRAINING_IMAGE:-model-retrainer:latest}

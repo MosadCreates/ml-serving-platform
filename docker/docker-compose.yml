@@ -1,0 +1,277 @@
+# =============================================================================
+# Production ML Serving Platform — Local Development Stack
+# =============================================================================
+# Usage: docker compose --env-file ../.env up -d
+# No GCP account required — MinIO substitutes GCS for local dev.
+# =============================================================================
+
+version: "3.9"
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# ===========================================================================
+# Networks
+# ===========================================================================
+networks:
+  ml-network:
+    driver: bridge
+
+# ===========================================================================
+# Volumes
+# ===========================================================================
+volumes:
+  postgres_data:
+  minio_data:
+  prometheus_data:
+  grafana_data:
+
+# ===========================================================================
+# Services
+# ===========================================================================
+services:
+
+  # -------------------------------------------------------------------------
+  # PostgreSQL — MLflow backend store
+  # -------------------------------------------------------------------------
+  postgres:
+    image: postgres:15-alpine
+    container_name: mlflow-postgres
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mlflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mlflow}
+      POSTGRES_DB: ${POSTGRES_DB:-mlflow}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mlflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # MinIO — S3-compatible storage (local GCS substitute)
+  # -------------------------------------------------------------------------
+  minio:
+    image: minio/minio:RELEASE.2024-08-03T18-08-06Z
+    container_name: mlflow-minio
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "9000:9000"    # S3 API
+      - "9001:9001"    # Console UI
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # Init Buckets — create required MinIO buckets at startup
+  # -------------------------------------------------------------------------
+  init-buckets:
+    image: minio/mc:RELEASE.2024-08-03T22-16-28Z
+    container_name: mlflow-init-buckets
+    networks:
+      - ml-network
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    entrypoint: >
+      /bin/sh -c "
+      sleep 2;
+      mc alias set minio http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD};
+      mc mb minio/mlflow --ignore-existing;
+      mc mb minio/prediction-logs --ignore-existing;
+      mc mb minio/drift-reports --ignore-existing;
+      echo 'Buckets created: mlflow, prediction-logs, drift-reports';
+      "
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # MLflow Tracking Server
+  # -------------------------------------------------------------------------
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.15.1
+    container_name: mlflow-server
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      init-buckets:
+        condition: service_completed_successfully
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: ${MLFLOW_S3_ENDPOINT_URL:-http://minio:9000}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER:-mlflow}:${POSTGRES_PASSWORD:-mlflow}@postgres:5432/${POSTGRES_DB:-mlflow}
+      MLFLOW_ARTIFACT_ROOT: s3://mlflow/artifacts
+      MLFLOW_TRACKING_URI: http://0.0.0.0:5000
+    command: >
+      mlflow server
+      --backend-store-uri postgresql://${POSTGRES_USER:-mlflow}:${POSTGRES_PASSWORD:-mlflow}@postgres:5432/${POSTGRES_DB:-mlflow}
+      --default-artifact-root s3://mlflow/artifacts
+      --host 0.0.0.0
+      --port 5000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # Model Server — FastAPI serving container
+  # -------------------------------------------------------------------------
+  model-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.serving
+    image: model-server:latest
+    container_name: model-server
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "8000:8000"
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      init-buckets:
+        condition: service_completed_successfully
+    environment:
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      MLFLOW_S3_ENDPOINT_URL: ${MLFLOW_S3_ENDPOINT_URL:-http://minio:9000}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      MODEL_VERSION_TAG: ${MODEL_VERSION_TAG:-production}
+      AB_ENABLED: ${AB_ENABLED:-true}
+      AB_TRAFFIC_SPLIT_V1: ${AB_TRAFFIC_SPLIT_V1:-0.20}
+      AB_TRAFFIC_SPLIT_V2: ${AB_TRAFFIC_SPLIT_V2:-0.80}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PREDICTION_LOG_BACKEND: local
+      PROMETHEUS_MULTIPROC_DIR: /tmp
+    volumes:
+      - prediction_logs:/app/logs/predictions
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # Prometheus — Metrics collection
+  # -------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.54.0
+    container_name: prometheus
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "9090:9090"
+    depends_on:
+      model-server:
+        condition: service_healthy
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=30d"
+      - "--web.console.libraries=/usr/share/prometheus/console_libraries"
+      - "--web.console.templates=/usr/share/prometheus/consoles"
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # Alertmanager — Alert routing and notification
+  # -------------------------------------------------------------------------
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: alertmanager
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "9093:9093"
+    depends_on:
+      - prometheus
+    volumes:
+      - ../monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+      - "--log.level=info"
+    logging: *default-logging
+
+  # -------------------------------------------------------------------------
+  # Grafana — Visualization dashboards
+  # -------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: grafana
+    restart: unless-stopped
+    networks:
+      - ml-network
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_INSTALL_PLUGINS: grafana-piechart-panel
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ../monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ../monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ../monitoring/grafana/dashboards_json:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    logging: *default-logging
+
+# ===========================================================================
+# Volumes (local prediction logs, shared with model-server)
+# ===========================================================================
+volumes:
+  prediction_logs:
+  alertmanager_data:

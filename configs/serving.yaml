@@ -1,0 +1,66 @@
+# =============================================================================
+# Model Serving Configuration
+# =============================================================================
+
+general:
+  host: "0.0.0.0"
+  port: 8000
+  log_level: ${LOG_LEVEL:-INFO}
+  reload: false                  # hot-reload on code change (dev only)
+
+model:
+  registry_uri: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+  model_name: adult_income_classifier
+  version_tag: ${MODEL_VERSION_TAG:-production}
+  cache_ttl_seconds: ${MODEL_CACHE_TTL_SECONDS:-300}
+  fallback_version_tag: staging   # if production load fails, try staging
+
+prediction_logging:
+  enabled: true
+  backend: ${PREDICTION_LOG_BACKEND:-local}   # local | gcs
+  gcs_bucket: ${GCS_BUCKET_NAME:-ml-serving-artifacts}
+  gcs_prefix: prediction_logs/
+  local_path: logs/predictions/
+  flush_interval_seconds: 30
+  max_records_per_file: 10000
+
+ab_testing:
+  enabled: ${AB_ENABLED:-true}
+  split_strategy: deterministic_hash   # deterministic_hash | random | header
+  hash_key: "x-request-id"             # header to hash for deterministic routing
+  default_version: production
+  cohorts:
+    control:
+      name: control
+      model_version: v1
+      traffic_share: ${AB_TRAFFIC_SPLIT_V1:-0.20}
+    treatment:
+      name: treatment
+      model_version: v2
+      traffic_share: ${AB_TRAFFIC_SPLIT_V2:-0.80}
+
+prometheus:
+  enabled: true
+  metrics_port: 8000                   # served on main app, /metrics endpoint
+  buckets:                             # latency histogram buckets (seconds)
+    - 0.005
+    - 0.01
+    - 0.025
+    - 0.05
+    - 0.1
+    - 0.25
+    - 0.5
+    - 1.0
+    - 2.5
+
+rate_limiting:
+  enabled: false
+  requests_per_minute: 1000
+
+cors:
+  enabled: true
+  allow_origins:
+    - "*"
+  allow_methods:
+    - GET
+    - POST

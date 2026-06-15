@@ -1,0 +1,132 @@
+# =============================================================================
+# Prometheus Configuration — Production ML Serving Platform
+# =============================================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    platform: "ml-serving"
+
+# ===========================================================================
+# Alerting
+# ===========================================================================
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+      timeout: 5s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+# ===========================================================================
+# Scrape Configs
+# ===========================================================================
+scrape_configs:
+
+  # -------------------------------------------------------------------------
+  # Model Server (FastAPI) — main serving metrics
+  # -------------------------------------------------------------------------
+  - job_name: "model-server"
+    scrape_interval: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "model-server:8000"
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: "model-server:8000"
+
+  # -------------------------------------------------------------------------
+  # Drift Detector — PSI scores and drift status
+  # -------------------------------------------------------------------------
+  - job_name: "drift-detector"
+    scrape_interval: 60s
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "drift-detector:8001"
+        labels:
+          job: "drift-detector"
+
+  # -------------------------------------------------------------------------
+  # MLflow Tracking Server
+  # -------------------------------------------------------------------------
+  - job_name: "mlflow-server"
+    scrape_interval: 30s
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "mlflow:5000"
+        labels:
+          job: "mlflow"
+
+  # -------------------------------------------------------------------------
+  # PostgreSQL exporter (MLflow backend DB)
+  # -------------------------------------------------------------------------
+  - job_name: "postgres-exporter"
+    scrape_interval: 30s
+    static_configs:
+      - targets:
+          - "postgres-exporter:9187"
+        labels:
+          job: "postgres"
+
+  # -------------------------------------------------------------------------
+  # Prometheus itself
+  # -------------------------------------------------------------------------
+  - job_name: "prometheus"
+    scrape_interval: 30s
+    static_configs:
+      - targets:
+          - "localhost:9090"
+
+  # -------------------------------------------------------------------------
+  # Kubernetes — kube-state-metrics (GKE only)
+  # -------------------------------------------------------------------------
+  - job_name: "kubernetes-nodes"
+    scrape_interval: 30s
+    kubernetes_sd_configs:
+      - role: node
+    relabel_configs:
+      - action: labelmap
+        regex: __meta_kubernetes_node_label_(.+)
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(kube_node_status_condition|kube_pod_container_resource_requests|kube_pod_status_phase)"
+        action: keep
+    scheme: https
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+  - job_name: "kubernetes-pods"
+    scrape_interval: 15s
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: kubernetes_namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: kubernetes_pod_name

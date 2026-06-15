@@ -1,0 +1,124 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ml-serving-ingress
+  namespace: ml-serving
+  annotations:
+    kubernetes.io/ingress.class: "gce"
+    kubernetes.io/ingress.global-static-ip-name: "ml-serving-ip"
+    networking.gke.io/managed-certificates: "ml-serving-cert"
+    networking.gke.io/v1beta1.FrontendConfig: "ml-serving-frontend"
+spec:
+  defaultBackend:
+    service:
+      name: model-server
+      port:
+        number: 80
+  rules:
+    - host: api.ml-serving.example.com
+      http:
+        paths:
+          - path: /predict
+            pathType: Exact
+            backend:
+              service:
+                name: model-server
+                port:
+                  number: 80
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: model-server
+                port:
+                  number: 80
+          - path: /metrics
+            pathType: Exact
+            backend:
+              service:
+                name: model-server
+                port:
+                  number: 8000
+          - path: /ab/*
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: model-server
+                port:
+                  number: 80
+          - path: /model/*
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: model-server
+                port:
+                  number: 80
+    - host: mlflow.ml-serving.example.com
+      http:
+        paths:
+          - path: /*
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: mlflow-server
+                port:
+                  number: 5000
+    - host: grafana.ml-serving.example.com
+      http:
+        paths:
+          - path: /*
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: grafana
+                port:
+                  number: 3000
+    - host: prometheus.ml-serving.example.com
+      http:
+        paths:
+          - path: /*
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: prometheus
+                port:
+                  number: 9090
+---
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: ml-serving-frontend
+  namespace: ml-serving
+spec:
+  redirectToHttps:
+    enabled: true
+    responseCodeName: MOVED_PERMANENTLY_DEFAULT
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: ml-serving-cert
+  namespace: ml-serving
+spec:
+  domains:
+    - api.ml-serving.example.com
+    - mlflow.ml-serving.example.com
+    - grafana.ml-serving.example.com
+    - prometheus.ml-serving.example.com
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-server-lb
+  namespace: ml-serving
+  annotations:
+    networking.gke.io/load-balancer-type: "Internal"
+spec:
+  type: LoadBalancer
+  selector:
+    app: model-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      protocol: TCP

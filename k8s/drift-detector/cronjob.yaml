@@ -1,0 +1,95 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: drift-detector
+  namespace: ml-serving
+  labels:
+    app: drift-detector
+spec:
+  schedule: "0 */6 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: drift-detector
+          annotations:
+            prometheus.io/scrape: "true"
+            prometheus.io/port: "8001"
+            prometheus.io/path: "/metrics"
+        spec:
+          serviceAccountName: ml-serving-sa
+          restartPolicy: Never
+          containers:
+            - name: drift-detector
+              image: REGION-docker.pkg.dev/PROJECT_ID/ml-serving-images/drift-detector:latest
+              imagePullPolicy: Always
+              env:
+                - name: MLFLOW_TRACKING_URI
+                  value: "http://mlflow-server:5000"
+                - name: MLFLOW_S3_ENDPOINT_URL
+                  value: "https://storage.googleapis.com"
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: gcp-credentials
+                      key: access-key-id
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: gcp-credentials
+                      key: secret-access-key
+                - name: DRIFT_PROMETHEUS_PUSH
+                  value: "true"
+                - name: DRIFT_WEBHOOK_URL
+                  value: ""
+                - name: PROMETHEUS_PUSHGATEWAY
+                  value: "prometheus-operated.monitoring:9091"
+                - name: CONFIG_DIR
+                  value: "/etc/config"
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/config/drift.yaml
+                  subPath: drift.yaml
+                - name: config
+                  mountPath: /etc/config/retraining.yaml
+                  subPath: retraining.yaml
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+          volumes:
+            - name: config
+              configMap:
+                name: drift-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: drift-detector
+  namespace: ml-serving
+  labels:
+    app: drift-detector
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8001"
+    prometheus.io/path: "/metrics"
+spec:
+  selector:
+    app: drift-detector
+  ports:
+    - name: metrics
+      port: 8001
+      targetPort: 8001
+      protocol: TCP
+  type: ClusterIP

@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow-server
+  namespace: ml-serving
+  labels:
+    app: mlflow-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mlflow-server
+  template:
+    metadata:
+      labels:
+        app: mlflow-server
+    spec:
+      serviceAccountName: ml-serving-sa
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: mlflow
+          image: ghcr.io/mlflow/mlflow:v2.16.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5000
+              protocol: TCP
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: "http://0.0.0.0:5000"
+            - name: MLFLOW_BACKEND_STORE_URI
+              value: "postgresql://$(MLFLOW_DB_USER):$(MLFLOW_DB_PASSWORD)@127.0.0.1:5432/$(MLFLOW_DB_NAME)"
+            - name: MLFLOW_ARTIFACT_ROOT
+              value: "gs://MLFLOW_GCS_BUCKET"
+            - name: MLFLOW_S3_ENDPOINT_URL
+              value: "https://storage.googleapis.com"
+            - name: MLFLOW_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: mlflow-db-user
+            - name: MLFLOW_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: mlflow-db-password
+            - name: MLFLOW_DB_NAME
+              value: "mlflow"
+            - name: MLFLOW_GCS_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: gcs-bucket
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: secret-access-key
+          args:
+            - "mlflow"
+            - "server"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "5000"
+            - "--backend-store-uri"
+            - "$(MLFLOW_BACKEND_STORE_URI)"
+            - "--default-artifact-root"
+            - "gs://$(MLFLOW_GCS_BUCKET)"
+            - "--artifacts-destination"
+            - "gs://$(MLFLOW_GCS_BUCKET)"
+            - "--serve-artifacts"
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+        - name: cloudsql-proxy
+          image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--structured-logs"
+            - "--port=5432"
+            - "CLOUDSQL_CONNECTION_NAME"
+          env:
+            - name: CLOUDSQL_CONNECTION_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: cloudsql-connection-name
+          securityContext:
+            runAsNonRoot: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi

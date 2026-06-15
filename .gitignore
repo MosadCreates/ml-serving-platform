@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Environment
+.env
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# MLflow
+mlruns/
+mlartifacts/
+
+# Data
+data/
+datasets/
+
+# Prediction logs (generated)
+logs/
+prediction_logs/
+
+# Drift reports
+reports/
+drift_reports/
+
+# Notebooks checkpoint
+notebooks/.ipynb_checkpoints/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Docker
+.docker/
+
+# Kubernetes kubeconfig (no commit)
+kubeconfig*
+*.kubeconfig
+
+# GCP service account keys
+*.json
+!service-account-key.json.example
+
+# OS
+Thumbs.db
+.DS_Store
+*.log
+
+# Temporary
+tmp/
+temp/

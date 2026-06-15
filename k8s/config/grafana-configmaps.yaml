@@ -1,0 +1,159 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-config
+  namespace: ml-serving
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: "ml-serving"
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: false
+        editable: true
+        updateIntervalSeconds: 30
+        options:
+          path: /var/lib/grafana/dashboards
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-json
+  namespace: ml-serving
+data:
+  ml-serving-platform.json: |
+    {
+      "title": "ML Serving Platform",
+      "uid": "ml-serving-platform",
+      "version": 1,
+      "tags": ["ml", "serving", "prometheus"],
+      "timezone": "browser",
+      "editable": true,
+      "panels": [
+        {
+          "id": 1,
+          "title": "Request Rate",
+          "type": "graph",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 0},
+          "targets": [
+            {"expr": "rate(model_requests_total[5m])", "legendFormat": "requests/sec"}
+          ],
+          "yaxes": [{"format": "rps", "label": "Requests/s"}]
+        },
+        {
+          "id": 2,
+          "title": "Latency (P50 / P95 / P99)",
+          "type": "graph",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 8, "x": 8, "y": 0},
+          "targets": [
+            {"expr": "histogram_quantile(0.50, rate(model_latency_seconds_bucket[5m]))", "legendFormat": "P50"},
+            {"expr": "histogram_quantile(0.95, rate(model_latency_seconds_bucket[5m]))", "legendFormat": "P95"},
+            {"expr": "histogram_quantile(0.99, rate(model_latency_seconds_bucket[5m]))", "legendFormat": "P99"}
+          ],
+          "yaxes": [{"format": "s", "label": "Latency"}]
+        },
+        {
+          "id": 3,
+          "title": "Prediction Distribution",
+          "type": "barchart",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 8, "x": 16, "y": 0},
+          "targets": [
+            {"expr": "sum(model_prediction_distribution) by (model_version)", "legendFormat": "{{model_version}}"}
+          ]
+        },
+        {
+          "id": 4,
+          "title": "Per-Feature PSI Score",
+          "type": "graph",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "targets": [
+            {"expr": "feature_psi_score{feature=~\"$feature\"}", "legendFormat": "{{feature}}"}
+          ]
+        },
+        {
+          "id": 5,
+          "title": "Aggregate Drift Score",
+          "type": "graph",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "targets": [
+            {"expr": "avg(feature_psi_score)", "legendFormat": "Avg PSI"}
+          ]
+        },
+        {
+          "id": 6,
+          "title": "A/B Cohort Request Split",
+          "type": "grafana-piechart-panel",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 8, "x": 0, "y": 16},
+          "targets": [
+            {"expr": "sum(ab_requests_total) by (cohort)", "legendFormat": "{{cohort}}"}
+          ]
+        },
+        {
+          "id": 7,
+          "title": "Model Version in Production",
+          "type": "stat",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 4, "w": 4, "x": 8, "y": 16},
+          "targets": [
+            {"expr": "model_version_info", "legendFormat": "Version {{model_version}}"}
+          ]
+        },
+        {
+          "id": 8,
+          "title": "Error Rate",
+          "type": "graph",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 8, "x": 12, "y": 16},
+          "targets": [
+            {"expr": "rate(model_errors_total[5m])", "legendFormat": "errors/sec"}
+          ]
+        },
+        {
+          "id": 9,
+          "title": "Drift Status",
+          "type": "stat",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 4, "w": 4, "x": 20, "y": 16},
+          "targets": [
+            {"expr": "drift_detected", "legendFormat": "Drift"}
+          ]
+        },
+        {
+          "id": 10,
+          "title": "Retraining Job History",
+          "type": "table",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+          "targets": [
+            {"expr": "retraining_last_success_timestamp", "legendFormat": "Last Retrain"}
+          ]
+        },
+        {
+          "id": 11,
+          "title": "A/B Prediction Distribution",
+          "type": "barchart",
+          "datasource": "Prometheus",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+          "targets": [
+            {"expr": "sum(ab_prediction_distribution) by (model_version)", "legendFormat": "{{model_version}}"}
+          ]
+        }
+      ],
+      "templating": {
+        "list": [
+          {"type": "query", "name": "instance", "query": "label_values(up, instance)"},
+          {"type": "query", "name": "model_version", "query": "label_values(model_version_info, model_version)"},
+          {"type": "query", "name": "feature", "query": "label_values(feature_psi_score, feature)"}
+        ]
+      }
+    }

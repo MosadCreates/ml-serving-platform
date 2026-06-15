@@ -1,0 +1,42 @@
+# =============================================================================
+# Multi-stage Dockerfile for Model Retraining
+# =============================================================================
+
+# ---- Stage 1: Builder ----
+FROM python:3.11-slim AS builder
+
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir --user --upgrade pip && \
+    pip install --no-cache-dir --user -r requirements.txt
+
+# ---- Stage 2: Runtime ----
+FROM python:3.11-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuser
+
+COPY --from=builder /root/.local /usr/local
+
+WORKDIR /app
+
+# Copy entire application
+COPY src/ src/
+COPY configs/ configs/
+
+# Pre-compile for faster startup
+RUN python -c "import compileall; compileall.compile_dir('/app', force=True)"
+
+USER appuser
+
+ENTRYPOINT ["python", "src/retraining/retrain.py", "--config", "configs/retraining.yaml"]

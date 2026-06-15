@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ml-serving
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ml-serving-sa
+  namespace: ml-serving
+  annotations:
+    iam.gke.io/gcp-service-account: ml-serving-workload@PROJECT_ID.iam.gserviceaccount.com

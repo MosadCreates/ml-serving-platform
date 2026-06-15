@@ -1,0 +1,97 @@
+# =============================================================================
+# Training Pipeline Configuration
+# =============================================================================
+
+general:
+  experiment_name: adult_income_classification
+  random_seed: 42
+  test_size: 0.2
+  val_size: 0.2
+  stratify: true
+
+dataset:
+  url: "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data"
+  url_test: "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.test"
+  local_path: "data/adult.data"
+  local_path_test: "data/adult.test"
+  target_column: "income"
+  target_mapping:
+    "<=50K": 0
+    ">50K": 1
+  na_values:
+    - "?"
+    - ""
+    - "NA"
+
+features:
+  numeric:
+    - age
+    - fnlwgt
+    - education-num
+    - capital-gain
+    - capital-loss
+    - hours-per-week
+  categorical:
+    - workclass
+    - education
+    - marital-status
+    - occupation
+    - relationship
+    - race
+    - sex
+    - native-country
+
+preprocessing:
+  scaler: standard          # standard | minmax | robust
+  handle_unknown: use_encoded_value
+  unknown_value: -1
+  max_categories: 20        # cap cardinality for rare categories
+
+models:
+  v1_logistic_regression:
+    enabled: true
+    model_class: sklearn.linear_model.LogisticRegression
+    params:
+      penalty: l2
+      C: 1.0
+      solver: lbfgs
+      max_iter: 1000
+      class_weight: balanced
+      random_state: 42
+    version_tag: v1
+    stage: staging
+
+  v2_xgboost:
+    enabled: true
+    model_class: xgboost.XGBClassifier
+    params:
+      n_estimators: 200
+      max_depth: 6
+      learning_rate: 0.1
+      subsample: 0.8
+      colsample_bytree: 0.8
+      random_state: 42
+      eval_metric: logloss
+      use_label_encoder: false
+    version_tag: v2
+    stage: production
+
+mlflow:
+  tracking_uri: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+  experiment_name: adult_income_classification
+  model_name: adult_income_classifier
+  artifact_location: s3://mlflow/artifacts
+  registered_model_tags:
+    task: classification
+    dataset: adult_income
+    team: ml-platform
+
+upload:
+  use_gcp: ${USE_GCP:-false}
+  gcs_bucket: ${GCS_BUCKET_NAME:-ml-serving-artifacts}
+  local_artifact_dir: artifacts/
+  include:
+    - preprocessing_pipeline.joblib
+    - reference_statistics.json
+    - model_v1.joblib
+    - model_v2.joblib

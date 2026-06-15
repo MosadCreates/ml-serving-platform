@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-server
+  namespace: ml-serving
+  labels:
+    app: model-server
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: model-server
+  template:
+    metadata:
+      labels:
+        app: model-server
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: ml-serving-sa
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: model-server
+          image: REGION-docker.pkg.dev/PROJECT_ID/ml-serving-images/model-server:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: "http://mlflow-server:5000"
+            - name: MLFLOW_S3_ENDPOINT_URL
+              value: "https://storage.googleapis.com"
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gcp-credentials
+                  key: secret-access-key
+            - name: MODEL_VERSION_TAG
+              value: "production"
+            - name: AB_ENABLED
+              value: "true"
+            - name: AB_TRAFFIC_SPLIT_V1
+              value: "0.20"
+            - name: AB_TRAFFIC_SPLIT_V2
+              value: "0.80"
+            - name: LOG_LEVEL
+              value: "INFO"
+            - name: PREDICTION_LOG_BACKEND
+              value: "gcs"
+            - name: PROMETHEUS_MULTIPROC_DIR
+              value: "/tmp"
+            - name: CONFIG_DIR
+              value: "/etc/config"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/serving.yaml
+              subPath: serving.yaml
+            - name: config
+              mountPath: /etc/config/ab_testing.yaml
+              subPath: ab_testing.yaml
+            - name: prediction-logs
+              mountPath: /app/logs/predictions
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 2
+      volumes:
+        - name: config
+          configMap:
+            name: serving-config
+        - name: prediction-logs
+          emptyDir: {}

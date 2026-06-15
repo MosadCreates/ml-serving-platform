@@ -1,0 +1,176 @@
+name: Deploy ML Serving Platform
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "*.md"
+      - ".gitignore"
+  workflow_dispatch:
+    inputs:
+      deploy_infra:
+        description: "Deploy Terraform infrastructure"
+        type: boolean
+        default: false
+      deploy_serving:
+        description: "Build & deploy model-server image"
+        type: boolean
+        default: true
+      deploy_drift:
+        description: "Build & deploy drift-detector image"
+        type: boolean
+        default: true
+      deploy_k8s:
+        description: "Rollout Kubernetes manifests"
+        type: boolean
+        default: true
+
+env:
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'your-project-id' }}
+  REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+  CLUSTER_NAME: ${{ vars.GKE_CLUSTER_NAME || 'ml-serving-cluster' }}
+  ARTIFACT_REGISTRY: ${{ vars.ARTIFACT_REGISTRY || 'ml-serving-images' }}
+  GAR_LOCATION: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run tests
+        run: |
+          python -m pytest tests/ -v --tb=short 2>&1 | tail -50
+      - name: Run lint
+        run: pip install ruff && ruff check src/ --output-format=github
+
+  build-and-push-serving:
+    name: Build & Push model-server
+    needs: [test]
+    if: ${{ inputs.deploy_serving || true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Configure Docker
+        run: gcloud auth configure-docker ${{ env.GAR_LOCATION }}
+      - name: Build and push serving image
+        run: |
+          docker build -t ${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}/model-server:${{ github.sha }} -t ${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}/model-server:latest -f docker/Dockerfile.serving .
+          docker push --all-tags ${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}/model-server
+
+  build-and-push-drift:
+    name: Build & Push drift-detector
+    needs: [test]
+    if: ${{ inputs.deploy_drift || true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Configure Docker
+        run: gcloud auth configure-docker ${{ env.GAR_LOCATION }}
+      - name: Build and push drift image
+        run: |
+          docker build -t ${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}/drift-detector:${{ github.sha }} -t ${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}/drift-detector:latest -f docker/Dockerfile.retrain .
+          docker push --all-tags ${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.ARTIFACT_REGISTRY }}/drift-detector
+
+  deploy-terraform:
+    name: Deploy Infrastructure
+    if: ${{ inputs.deploy_infra }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SA }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9"
+      - name: Terraform Init
+        run: terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" -backend-config="prefix=terraform/state"
+        working-directory: terraform
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -var="project_id=${{ env.PROJECT_ID }}" -var="region=${{ env.REGION }}" -var="gcs_bucket_name=${{ vars.GCS_BUCKET_NAME }}" -var="cloudsql_password=${{ secrets.CLOUDSQL_PASSWORD }}"
+        working-directory: terraform
+
+  deploy-k8s:
+    name: Deploy Kubernetes Manifests
+    needs: [build-and-push-serving, build-and-push-drift]
+    if: ${{ inputs.deploy_k8s || true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SA }}
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.CLUSTER_NAME }}
+          location: ${{ env.REGION }}
+      - name: Update image tags in manifests
+        run: |
+          # Inject build SHAs into deployments
+          sed -i "s|model-server:latest|model-server:${{ github.sha }}|g" k8s/model-server/deployment.yaml
+          sed -i "s|drift-detector:latest|drift-detector:${{ github.sha }}|g" k8s/drift-detector/cronjob.yaml
+          # Inject project/region placeholders
+          sed -i "s|REGION|${{ env.REGION }}|g" k8s/model-server/deployment.yaml k8s/drift-detector/cronjob.yaml
+          sed -i "s|PROJECT_ID|${{ env.PROJECT_ID }}|g" k8s/model-server/deployment.yaml k8s/drift-detector/cronjob.yaml
+      - name: Create namespace if needed
+        run: kubectl create namespace ml-serving --dry-run=client -o yaml | kubectl apply -f -
+      - name: Populate secrets
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          CLOUDSQL_PASSWORD: ${{ secrets.CLOUDSQL_PASSWORD }}
+          GCS_BUCKET_NAME: ${{ vars.GCS_BUCKET_NAME }}
+          CLOUDSQL_CONNECTION_NAME: ${{ vars.CLOUDSQL_CONNECTION_NAME }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PAGERDUTY_ROUTING_KEY: ${{ secrets.PAGERDUTY_ROUTING_KEY }}
+        run: pwsh k8s/config/secrets.ps1
+      - name: Apply Kubernetes manifests
+        run: |
+          kubectl apply -f k8s/config/grafana-configmaps.yaml
+          kubectl apply -f k8s/model-server/
+          kubectl apply -f k8s/mlflow-server/
+          kubectl apply -f k8s/drift-detector/
+          kubectl apply -f k8s/monitoring/
+          kubectl apply -f k8s/config/ingress.yaml
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/model-server -n ml-serving --timeout=5m
+          kubectl rollout status deployment/mlflow-server -n ml-serving --timeout=5m
+      - name: Verify endpoints
+        run: |
+          kubectl get ingress -n ml-serving
+          kubectl get pods -n ml-serving

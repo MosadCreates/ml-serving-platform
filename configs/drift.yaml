@@ -1,0 +1,73 @@
+# =============================================================================
+# Drift Detection Configuration
+# =============================================================================
+
+general:
+  random_seed: 42
+  log_level: ${LOG_LEVEL:-INFO}
+
+detection:
+  method: psi                              # psi | ks | js_divergence
+  window_hours: ${DRIFT_WINDOW_HOURS:-24}
+  psi_threshold: ${DRIFT_PSI_THRESHOLD:-0.20}
+  psi_aggregate_threshold: ${DRIFT_PSI_AGGREGATE_THRESHOLD:-0.15}
+  min_samples: 100                         # minimum samples needed for comparison
+  n_bins: 10                               # number of bins for PSI computation
+  bin_strategy: quantile                   # quantile | uniform | sturges
+
+features:
+  numeric:
+    - age
+    - fnlwgt
+    - education-num
+    - capital-gain
+    - capital-loss
+    - hours-per-week
+  categorical:
+    - workclass
+    - education
+    - marital-status
+    - occupation
+    - relationship
+    - race
+    - sex
+    - native-country
+
+reference:
+  path: ${REFERENCE_STATISTICS_PATH:-artifacts/reference_statistics.json}
+  fallback_gcs_bucket: ${GCS_BUCKET_NAME:-ml-serving-artifacts}
+  fallback_gcs_key: artifacts/reference_statistics.json
+
+prediction_logs:
+  backend: ${PREDICTION_LOG_BACKEND:-local}   # local | gcs
+  gcs_bucket: ${GCS_BUCKET_NAME:-ml-serving-artifacts}
+  gcs_prefix: prediction_logs/
+  local_path: logs/predictions/
+  file_pattern: "*.jsonl"                    # JSON Lines format
+
+output:
+  report_dir: reports/drift/
+  report_format: json
+  save_to_gcs: ${USE_GCP:-false}
+  gcs_report_prefix: drift_reports/
+
+alerting:
+  enabled: true
+  webhook_url: ${DRIFT_ALERT_WEBHOOK_URL:-}
+  webhook_payload_template:
+    text: |
+      🚨 Drift Detected!
+      - Feature: {feature}
+      - PSI Score: {psi_score:.4f}
+      - Threshold: {threshold}
+      - Model Version: {model_version}
+      - Timestamp: {timestamp}
+
+prometheus:
+  enabled: true
+  metrics_prefix: drift
+
+scheduling:
+  cron_schedule: ${DRIFT_CRON_SCHEDULE:-0 */6 * * *}
+  cron_timezone: UTC
+  kubernetes_cronjob_name: drift-detector

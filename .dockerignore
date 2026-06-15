@@ -1,0 +1,12 @@
+.git
+__pycache__
+*.pyc
+.env
+.venv
+venv
+env
+data/
+notebooks/
+tests/
+*.md
+.gitignore

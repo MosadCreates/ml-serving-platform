@@ -1,0 +1,8 @@
+project_id         = "your-gcp-project-id"
+region             = "us-central1"
+zone               = "us-central1-a"
+cluster_name       = "ml-serving-cluster"
+node_machine_type  = "e2-standard-4"
+node_count         = 2
+gcs_bucket_name    = "mlflow-artifacts-your-project"
+cloudsql_password  = "change-me-strong-password"

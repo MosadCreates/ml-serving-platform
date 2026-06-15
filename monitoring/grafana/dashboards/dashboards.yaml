@@ -1,0 +1,16 @@
+# =============================================================================
+# Grafana Dashboard Provisioning — Production ML Serving Platform
+# =============================================================================
+apiVersion: 1
+
+providers:
+  - name: "ML Serving Platform"
+    orgId: 1
+    folder: "ML Platform"
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

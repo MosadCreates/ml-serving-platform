@@ -1,0 +1,74 @@
+# =============================================================================
+# A/B Testing Configuration
+# =============================================================================
+
+general:
+  enabled: ${AB_ENABLED:-true}
+  experiment_name: ab_test_adult_income
+  log_level: ${LOG_LEVEL:-INFO}
+
+traffic_split:
+  strategy: deterministic_hash           # deterministic_hash | random | cookie
+  hash_key: x-request-id                 # request header to hash
+  seed: 42
+
+  cohorts:
+    control:
+      name: control
+      label: "v1 (Control)"
+      model_version: v1
+      traffic_share: ${AB_TRAFFIC_SPLIT_V1:-0.20}
+    treatment:
+      name: treatment
+      label: "v2 (Treatment)"
+      model_version: v2
+      traffic_share: ${AB_TRAFFIC_SPLIT_V2:-0.80}
+
+analysis:
+  significance_level: 0.05               # p-value threshold for statistical tests
+  minimum_sample_size: 100               # minimum samples per cohort for analysis
+  metrics:
+    - accuracy
+    - average_confidence
+    - prediction_distribution
+    - error_rate
+  test_method: proportion_z_test         # chi_squared | proportion_z_test | bootstrap
+  report_dir: reports/ab_testing/
+  report_format: json
+
+prediction_logs:
+  backend: ${PREDICTION_LOG_BACKEND:-local}
+  gcs_bucket: ${GCS_BUCKET_NAME:-ml-serving-artifacts}
+  gcs_prefix: prediction_logs/
+  local_path: logs/predictions/
+  file_pattern: "*.jsonl"
+
+prometheus:
+  enabled: true
+  metrics_prefix: ab
+
+rollout:
+  canary_steps:
+    - traffic_share: 0.05               # step 1: 5% to new version
+      duration_hours: 2
+      validation_metrics:
+        error_rate_max: 0.01
+        latency_p99_max_ms: 500
+    - traffic_share: 0.20               # step 2: 20%
+      duration_hours: 4
+      validation_metrics:
+        error_rate_max: 0.01
+        latency_p99_max_ms: 500
+    - traffic_share: 0.50               # step 3: 50%
+      duration_hours: 8
+      validation_metrics:
+        error_rate_max: 0.005
+        latency_p99_max_ms: 400
+    - traffic_share: 1.00               # step 4: 100%
+      duration_hours: 24
+      validation_metrics:
+        error_rate_max: 0.005
+        latency_p99_max_ms: 400
+  rollback_condition:
+    error_rate_spike_percent: 200       # rollback if error rate doubles
+    latency_spike_percent: 150

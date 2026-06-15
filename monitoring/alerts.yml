@@ -1,0 +1,196 @@
+# =============================================================================
+# Alerting Rules — Production ML Serving Platform
+# =============================================================================
+
+groups:
+  - name: ml_serving_alerts
+    interval: 30s
+    rules:
+
+      # --------------------------------------------------------------------
+      # Drift Detection Alerts
+      # --------------------------------------------------------------------
+      - alert: DriftDetected
+        expr: drift_detected == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Data drift detected on {{ $labels.model_version }}"
+          description: >
+            Population Stability Index exceeded threshold for model version
+            {{ $labels.model_version }}. Check drift reports for affected features.
+          runbook_url: "https://github.com/your-org/ml-serving-platform/wiki/drift-response"
+
+      - alert: DriftSevere
+        expr: drift_detected == 1
+        for: 30m
+        labels:
+          severity: critical
+          team: ml-platform
+        annotations:
+          summary: "Sustained drift detected — retraining required"
+          description: >
+            Drift has been detected for over 30 minutes on model version
+            {{ $labels.model_version }}. Automated retraining should be triggered.
+
+      - alert: FeatureDriftCritical
+        expr: feature_psi_score > 0.3
+        for: 5m
+        labels:
+          severity: critical
+          team: ml-platform
+        annotations:
+          summary: "Critical PSI drift on feature {{ $labels.feature }}"
+          description: >
+            Feature {{ $labels.feature }} has PSI score {{ $value | humanize }}.
+            Values above 0.3 indicate severe distribution shift. Immediate investigation required.
+
+      # --------------------------------------------------------------------
+      # Error Rate Alerts
+      # --------------------------------------------------------------------
+      - alert: HighErrorRate
+        expr: rate(model_errors_total[5m]) / (rate(model_requests_total[5m]) + 1) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Error rate above 1% on {{ $labels.endpoint }}"
+          description: >
+            Error rate on endpoint {{ $labels.endpoint }} is {{ $value | humanizePercentage }}.
+            Threshold: 1%.
+
+      - alert: CriticalErrorRate
+        expr: rate(model_errors_total[5m]) / (rate(model_requests_total[5m]) + 1) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          team: ml-platform
+        annotations:
+          summary: "Critical error rate above 5% on {{ $labels.endpoint }}"
+          description: >
+            Error rate on {{ $labels.endpoint }} is {{ $value | humanizePercentage }}.
+            Immediate investigation required.
+
+      # --------------------------------------------------------------------
+      # Latency Alerts
+      # --------------------------------------------------------------------
+      - alert: HighP99Latency
+        expr: histogram_quantile(0.99, rate(model_request_latency_seconds_bucket[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "P99 latency above 500ms on {{ $labels.endpoint }}"
+          description: >
+            P99 latency on {{ $labels.endpoint }} is {{ $value | humanizeDuration }}.
+            Threshold: 500ms.
+
+      - alert: HighP95Latency
+        expr: histogram_quantile(0.95, rate(model_request_latency_seconds_bucket[5m])) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "P95 latency above 200ms"
+          description: >
+            P95 latency is {{ $value | humanizeDuration }}. Threshold: 200ms.
+
+      # --------------------------------------------------------------------
+      # Traffic / Throughput Alerts
+      # --------------------------------------------------------------------
+      - alert: ZeroTraffic
+        expr: rate(model_requests_total[5m]) == 0
+        for: 10m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "No traffic to model server"
+          description: >
+            Model server has received zero requests in the last 10 minutes.
+            Possible service outage.
+
+      # --------------------------------------------------------------------
+      # Model Availability Alerts
+      # --------------------------------------------------------------------
+      - alert: ModelNotLoaded
+        expr: model_requests_total{status="503"} > 0
+        for: 2m
+        labels:
+          severity: critical
+          team: ml-platform
+        annotations:
+          summary: "Model not loaded — predictions failing"
+          description: >
+            Model server is returning 503 errors. Model may not be loaded from MLflow registry.
+
+      # --------------------------------------------------------------------
+      # A/B Test Alerts
+      # --------------------------------------------------------------------
+      - alert: ABImbalance
+        expr: abs(rate(ab_requests_total{cohort="control"}[1h]) - rate(ab_requests_total{cohort="treatment"}[1h]))
+          / (rate(ab_requests_total[1h]) + 1) > 0.1
+        for: 30m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "A/B traffic imbalance detected"
+          description: >
+            Traffic split between control and treatment cohorts deviates by more than 10%.
+
+      # --------------------------------------------------------------------
+      # Retraining Pipeline Alerts
+      # --------------------------------------------------------------------
+      - alert: RetrainingFailure
+        expr: time() - retraining_last_success_timestamp > 86400 * 7
+        for: 1h
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "No successful retraining in 7 days"
+          description: >
+            Last successful retraining was over 7 days ago. Model may be stale.
+
+      - alert: ModelPromotionRejected
+        expr: retraining_promotion_decision{decision="rejected"} > 0
+        for: 5m
+        labels:
+          severity: info
+          team: ml-platform
+        annotations:
+          summary: "Model promotion rejected — human review needed"
+          description: >
+            Automated retraining produced a model that did not meet the promotion threshold.
+            Manual review is required.
+
+      # --------------------------------------------------------------------
+      # Infrastructure Alerts
+      # --------------------------------------------------------------------
+      - alert: HighCPUUsage
+        expr: rate(process_cpu_seconds_total{job="model-server"}[5m]) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "High CPU usage on model server"
+          description: >
+            CPU usage is above 80% for 10 minutes.
+
+      - alert: HighMemoryUsage
+        expr: process_resident_memory_bytes{job="model-server"} > 1.5e9
+        for: 10m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "High memory usage on model server"
+          description: >
+            Memory usage is above 1.5 GB. Threshold: 1.5 GB.
